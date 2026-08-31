@@ -14,7 +14,7 @@ export default function Footer() {
             </span>
           </div>
           <p className="text-xs text-slate-500">
-            © {new Date().getFullYear()} DuongNT_Blog — Built for learning & research purposes only.
+            © {new Date().getFullYear()} DuongNT_Blog — Built for learning &amp; research purposes only.
           </p>
         </div>
       </div>

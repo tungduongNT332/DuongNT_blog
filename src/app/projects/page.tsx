@@ -31,7 +31,7 @@ export default function ProjectsPage() {
         </p>
       </div>
 
-      {/* Project Cards (list-style like Kido's Blogs) */}
+      {/* Project Cards */}
       {projects.length > 0 ? (
         <div className="space-y-5">
           {projects.map((project) => (

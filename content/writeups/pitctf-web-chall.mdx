@@ -1,0 +1,380 @@
+---
+title: "Write-up Web Challenges — PTIT CTF"
+description: "Write-up chi tiết các thử thách Web trong cuộc thi PTIT CTF — bao gồm DOM Clobbering, SSTI Jinja2 blacklist bypass, Stored XSS, SQL Injection, SSRF, Prototype Pollution, Path Traversal và Vite CVE."
+date: "2026-08-31"
+category: "writeup"
+tags: ["ptitctf", "ctf", "web", "dom-clobbering", "ssti", "xss", "sqli", "ssrf", "prototype-pollution", "path-traversal", "vite-cve"]
+thumbnail: ""
+external_link: ""
+---
+
+## Độ Mixi
+
+![/images/writeups/pitctf-web-chall/image1.png](/images/writeups/pitctf-web-chall/image1.png)
+
+Trang web có cơ chế tìm kiếm và comment.
+
+![/images/writeups/pitctf-web-chall/image2.png](/images/writeups/pitctf-web-chall/image2.png)
+
+Thử thách này là kiểu confused deputy – kẻ đại diện bị lừa, nghĩa là ta không có quyền đọc file flag, nhưng có một con bot reviewer có quyền đó. Nhiệm vụ của ta là gửi một thông điệp để đánh lừa con bot đó leak cờ cho ta.
+
+Sau khi mở source, ta thấy trong file sanitizer.py có bộ lọc HTML, không cho các thẻ `<script>` hay thuộc tính sự kiện on*.
+
+![/images/writeups/pitctf-web-chall/image3.png](/images/writeups/pitctf-web-chall/image3.png)
+
+ Nhưng nó vẫn cho phép thuộc tính `<a>` và một số thể định dạng khác.
+
+![/images/writeups/pitctf-web-chall/image4.png](/images/writeups/pitctf-web-chall/image4.png)
+
+Ngoài ra vẫn cho phép dùng các atribute như id,name và href.
+
+![/images/writeups/pitctf-web-chall/image5.png](/images/writeups/pitctf-web-chall/image5.png)
+
+XSS kiểu chạy JS trực tiếp đã bị chặn, nhưng với các thẻ trên thì vẫn có thể dùng kỹ thuật DOM Clobbering – môt hướng tấn không không chạy JS.
+
+Ngoài ra, trong file domclobber.py là nơi lỗ hổng thực sự phát sinh :
+
+![/images/writeups/pitctf-web-chall/image6.png](/images/writeups/pitctf-web-chall/image6.png)
+
+Sau khi lọc, HTML được chuyển thành các name proerty trên đối tượng windows, nhưng ở đây khong chỉ id mà cả name cũng bị phơi ra, và nếu nhiều thẻ trùng id sẽ bị gom lại thành một collection, cho phép lấy từng phần tử con theo name.
+
+Ngoài ra ở đây còn một mắt xích nữa:
+
+
+Khi thẻ `<a>` bị ép thành chuỗi, nó trả về chính giá trị có trong href, nghĩa là ở đâu có str(window.syncConfig.named(...)), ở đó ta kiểm soát được bằng cách thay đổi trường href.
+
+![/images/writeups/pitctf-web-chall/image7.png](/images/writeups/pitctf-web-chall/image7.png)
+
+Đoạn code cuối này cho thấy logic tổng thể của lỗ hổng:
+
+![/images/writeups/pitctf-web-chall/image8.png](/images/writeups/pitctf-web-chall/image8.png)
+
+Ví dụ:
+
+TH một thẻ: read_property('syncConfig','statusSink') = None ← 1 thẻ KHÔNG đủ 
+
+TH 3 thẻ:
+
+```
+ window['syncConfig'] = ClobberedCollection read_property('syncConfig','statusSink') = https://app.ptitctf/api/feedback read_property('syncConfig','source') = https://app.ptitctf/api/file?name=flag_fb6d283b0da7acec164a38789cd7e52a.txt read_property('syncConfig','readSink') = https://app.ptitctf/api/feedback.
+
+
+```
+
+Kết luận: có một primitive ghi đè biến logic trên window, chỉ bằng cách viết vài thẻ `<a>`. Bây giờ ta cần tìm chỗ bot sử dụng các biến đó.
+
+Trong file /bot.py có điểm yếu, bot thực sự đọc thẳng cấu hính window.syncConfig, thứ mà ta có thể kiểm soát ( với token đặc quyền của nó )
+
+![/images/writeups/pitctf-web-chall/image9.png](/images/writeups/pitctf-web-chall/image9.png)
+
+![/images/writeups/pitctf-web-chall/image10.png](/images/writeups/pitctf-web-chall/image10.png)
+
+Ta sẽ xây dựng kịch bản:
+
+Source: URL bot se đọc file flag từ đó ( file nội bộ ), trỏ vào /api/file nghĩa là ta sẽ bắt bot đọc file nội bộ ( flag ) giúp ta.
+
+statusSink, readSink: URL bot sẽ POST dữ liệu đến, trỏ vào /api/feedback để in kết quả lên màn hình.
+
+Vậy toàn bộ exploit chain là: ép window.syncConfig thành collection → trỏ source tới /api/file, hai sink còn lại tới /api/feedback → bot dùng cookie reviewer đọc file rồi tự đăng nội dung công khai.
+
+Exploit:
+
+Đầu tiên ta cần biết tên file flag, ảnh trên cho biết bot sẽ post tên file flag ra status_sink, chỉ cần ta trỏ href trong status_sink về nơi mình đọc được là biết được tên.
+
+Điều kiện kỹ thuật: muốn window.syncConfig là collection thì cần tối thiểu hai phần tử trùng id. Nên payload gồm một thẻ thật (statusSink) và một thẻ độn (unused) chỉ để đủ số lượng:
+
+```
+<a id="syncConfig" name="statusSink" href="/api/feedback"></a><a id="syncConfig" name="unused" href="/api/sync"></a>
+```
+
+Comment payload trên và ta nhận được tên file flag.
+
+![/images/writeups/pitctf-web-chall/image11.png](/images/writeups/pitctf-web-chall/image11.png)
+
+Cuối cùng , ta đọc nội dung flag với payload đầy đủ ba thẻ với id= syncConfig, gán đủ 3 biến mà bot cần:
+
+```
+<a id="syncConfig" name="statusSink" href="/api/feedback"></a><a id="syncConfig" name="source" href="/api/file?name=flag_4ead3955709548a7d35150261eed5e33.txt"></a><a id="syncConfig" name="readSink" href="/api/feedback"></a>
+```
+
+Vai trò từng thẻ:
+
+name="statusSink" → /api/feedback: gửi thông báo trạng thái.
+
+name="source" → /api/file?name=`<tên file vừa leak>`: điểm để bot đọc file.
+
+name="readSink" → /api/feedback: gửi nội dung file đọc được ra tường công khai.
+
+Luồng thực thi của bot khi nhận payload: đọc file qua source bằng cookie reviewer → ghép vào chuỗi "[Độ Mixi] Nội dung sao lưu: " + content → post lên readSink. Ta vào tường công khai đọc là thấy flag:
+
+![/images/writeups/pitctf-web-chall/image12.png](/images/writeups/pitctf-web-chall/image12.png)
+
+## Brain Rot
+
+![/images/writeups/pitctf-web-chall/image13.png](/images/writeups/pitctf-web-chall/image13.png)
+
+Thử thách là một con game 3d, trông khá brain rot.
+
+![/images/writeups/pitctf-web-chall/image14.png](/images/writeups/pitctf-web-chall/image14.png)
+
+Đọc main.js, ta thấy đây là một game backrooms dựng bằng three.js. Có một cmt quan trọng trong file này.
+
+![/images/writeups/pitctf-web-chall/image15.png](/images/writeups/pitctf-web-chall/image15.png)
+
+Cmt cho biết có một phiên bản Vite dev server bị CVE 2025-30288, tra cứu thì thấy nó nằm ở các phiên bản Vite < 5.4.15 ( cần kiểm chứng ). Ta sẽ dùng gobuster với wordlist để liệt kê đường dẫn trên server.
+
+![/images/writeups/pitctf-web-chall/image16.png](/images/writeups/pitctf-web-chall/image16.png)
+
+Phát hiện file package.json
+
+![/images/writeups/pitctf-web-chall/image17.png](/images/writeups/pitctf-web-chall/image17.png)
+
+File này cho thấy thông tin về phiên bản Vite là 5.4.14, vậy nó thực sự có CVE.
+
+Ngoài ra còn các thông tin:
+
+```
+ --host 0.0.0.0. Cờ --host bind dev server ra mọi interface, tức là cố tình expose dev server ra network. 
+```
+
+Thực hiẹn tra cứu "Vite dev server file read 5.4.14 dẫn tới CVE-2025-30208”, ta biết có một lỗi đọc file bên ngoài thư mục root thông qua endpoint đặc biệt /@fs/`<absolute_path>`, nhưng ở đây sẽ có một allow list nhằm chặn việc này, ta sẽ xác nhận lại bằng curl.
+
+![/images/writeups/pitctf-web-chall/image18.png](/images/writeups/pitctf-web-chall/image18.png)
+
+Đúng là có filter. Tiếp tục đọc thông tin về CVE này để tìm cách bypass.
+
+Cơ chế CVE-2025-30208: parser differential
+
+Lỗ hổng nằm ở việc Vite phân tích query string có dấu ? ở cuối không sync . Bộ kiểm tra allow list dùng regex lỗi, khi nó thấy đuôi lạ như ?raw?? thì sẽ cho qua, nhưng bộ resolved thì đã cắt phần thừa đi và đọc đúng file thật. Đây là khoảng cách giữa “ cái được kiểm tra “ và “ cái thật sự được đọc “ dẫn đến lỗ hổng parser confusion.
+
+Vậy ta chỉ cần dùng payload curl "http://`<target>`/@fs/etc/passwd?raw??" là có thể lấy được flag, nằm trong /passwd.
+
+![/images/writeups/pitctf-web-chall/image19.png](/images/writeups/pitctf-web-chall/image19.png)
+
+## Machine Love
+
+![/images/writeups/pitctf-web-chall/image20.png](/images/writeups/pitctf-web-chall/image20.png)
+
+Thử thách cung cấp một máy ảo wibu cổ đại 
+
+![/images/writeups/pitctf-web-chall/image21.png](/images/writeups/pitctf-web-chall/image21.png)
+
+Để ý trên url có dùng tham số file, nội dung là một đường dẫn, gợi ý đến lỗ hổng path travesal.
+
+![/images/writeups/pitctf-web-chall/image22.png](/images/writeups/pitctf-web-chall/image22.png)
+
+![/images/writeups/pitctf-web-chall/image23.png](/images/writeups/pitctf-web-chall/image23.png)
+
+Có một filter ở đây !.
+
+Tuy nhiên, điều gì sẽ xảy ra nếu có sự unsync giữa bước valid và bước decode url của server, ta sẽ thử mã hoá url và gửi lại.
+
+![/images/writeups/pitctf-web-chall/image24.png](/images/writeups/pitctf-web-chall/image24.png)
+
+Không hiệu quả, tiếp tục mã hoá lần nữa.
+
+![/images/writeups/pitctf-web-chall/image25.png](/images/writeups/pitctf-web-chall/image25.png)
+
+Nhận được phản hồi khác. Chứng tỏ bước valid chỉ check url encode 1 lần, lần thứ 2 thì không check. Thử đọc file flag.
+
+![/images/writeups/pitctf-web-chall/image26.png](/images/writeups/pitctf-web-chall/image26.png)
+
+Từ lỗi trên cho thấy đã bypass thành công, tuy nhiên file flag chưa tồn tại trong ../, thử lùi ra một vài thư mục để tìm.
+
+![/images/writeups/pitctf-web-chall/image27.png](/images/writeups/pitctf-web-chall/image27.png)
+
+Đây là kỹ thuật Double-Encoding.
+
+## PTIT Portfolio Renderer
+
+![/images/writeups/pitctf-web-chall/image28.png](/images/writeups/pitctf-web-chall/image28.png)
+
+Trang web giúp render portfolio .
+
+![/images/writeups/pitctf-web-chall/image29.png](/images/writeups/pitctf-web-chall/image29.png)
+
+Để ý thấy hệ thống có hỗ trợ ảnh SVG, ta đặt ra giả thuyết untrusted data từ người dùng – nội dung của SVG có bị đưa qua template engine nào trước khi render không ? nếu có thì đây là SSTI.
+
+Khi recon, ta bắt gặp một comment cho thấy dev đã dùng một path cũ có thể chưa SSTI, nhưng hiện tại đã không sử dụng nữa. 
+
+![/images/writeups/pitctf-web-chall/image30.png](/images/writeups/pitctf-web-chall/image30.png)
+
+Khi launch, UI sang trỏ vào route mới, nhưng liệu route cũ đó còn phía back-end không ?
+
+Ta sẽ test bằng cách up một ảnh svg lên, bắt request và sửa thành payload SSSTI, sau đó gửi lại cho route cũ kia.
+
+![/images/writeups/pitctf-web-chall/image31.png](/images/writeups/pitctf-web-chall/image31.png)
+
+![/images/writeups/pitctf-web-chall/image32.png](/images/writeups/pitctf-web-chall/image32.png)
+
+![/images/writeups/pitctf-web-chall/image33.png](/images/writeups/pitctf-web-chall/image33.png)
+
+Đã xác nhận SSTI Jinja2 thông qua route cũ kia !.
+
+Tiếp đến ta sẽ dò tìm object jinja2 thông qua `{{ cycler.__init__ }}`.
+
+![/images/writeups/pitctf-web-chall/image34.png](/images/writeups/pitctf-web-chall/image34.png)
+
+
+
+Thông báo lỗi kia chứng tỏ back-end đang có blacklist trc khi payload được đưa vào template engine. Tiếp theo ta cần xác định blacklist chặn những gì.
+
+![/images/writeups/pitctf-web-chall/image35.png](/images/writeups/pitctf-web-chall/image35.png)
+
+Thử một vài payload như global, import , popen, system thì đều bị chặn.
+
+![/images/writeups/pitctf-web-chall/image36.png](/images/writeups/pitctf-web-chall/image36.png)
+
+![/images/writeups/pitctf-web-chall/image37.png](/images/writeups/pitctf-web-chall/image37.png)
+
+Hơi mất thời gian, ta nhờ Al viết script để ffuz các payload bị chặn.
+
+![/images/writeups/pitctf-web-chall/image38.png](/images/writeups/pitctf-web-chall/image38.png)
+
+Ta thấy một số payload vẫn cho phép qua, thử với config:
+
+![/images/writeups/pitctf-web-chall/image39.png](/images/writeups/pitctf-web-chall/image39.png)
+
+Không nhận được thông tin gì do SECRET_KEY: None, một số giá trị khác là rác !.
+
+Vậy có cách nào bypass được backlist này mà vẫn sử dụng các payload bịn chặn không ?
+
+Server ở đây có thể dùng blacklist theo substring match trên các token nhạy cảm, vì filtet xuất hiện theo điều kiện “ chuỗi con có xuất hiện trong payload hay không, nên ta hoàn toàn có thể bypass bằng cách không bao giờ để các chuỗi này xuất hiện nguyên vẹn trong request, mà ghép chúng lại tại runtime bên trong Jinja2.
+
+Ở đây ta sẽ dùng kỹ thuật attr() + join + escape \x5f.
+
+Jinja2 hỗ trợ 2 filter quan trọng cho kỹ thuật này:
+
+|join: nối một list các chuỗi con thành 1 chuỗi hoàn chỉnh → cho phép ta "chẻ nhỏ" token bị cấm ra thành nhiều mảnh, mỗi mảnh không match blacklist.
+
+|attr('tên_thuộc_tính'): truy cập thuộc tính của object bằng tên dạng string, tương đương object.tên_thuộc_tính nhưng viết dưới dạng hàm — nên không cần gõ dấu . + tên thuộc tính trực tiếp.
+
+Thêm vào đó, ký tự _ được viết dưới dạng escape sequence \x5f (mã hex của _ trong ASCII) để chuỗi __ không bao giờ xuất hiện tường minh trong payload gửi lên server — né được cả bộ lọc match theo __.
+
+Ta sẽ sử dụng payload sau – tương đương với __init__: `{{ cycler|attr(['\x5f','\x5f','init','\x5f','\x5f']|join) }}`
+
+![/images/writeups/pitctf-web-chall/image40.png](/images/writeups/pitctf-web-chall/image40.png)
+
+![/images/writeups/pitctf-web-chall/image41.png](/images/writeups/pitctf-web-chall/image41.png)
+
+Thành công, lấy được đối tượng funcion Cycler.__init__
+
+Tiếp theo truy cập vào __globals__ của  object lipsum. Thuộc tính __globals__ sẽ trả về dictionary chứa toàn bộ biến global của module Python nơi hàm đó được định nghĩa.
+
+![/images/writeups/pitctf-web-chall/image42.png](/images/writeups/pitctf-web-chall/image42.png)
+
+Response trả về toàn bộ dict global của module jinja2.utils. Có rất nhiều key , nhưng ở đây xuất hiện key OS, nghĩa là jinja2.utils đã import os ở top-level, và giờ ta truy cập được thẳng vào module os của Python để thực thi các lệnh OS thông qua dictionary này. 
+
+Ta tiếp tục sử dụng payload, dùng hàm popen để đọc file /etc/hosname: `<svg xmlns="http://www.w3.org/2000/svg">`
+
+```
+   <text>{{ lipsum|attr(['\x5f','\x5f','glo','bals','\x5f','\x5f']|join)|attr('get')('os')|attr(['po','pen']|join)('cat /etc/hostname')|attr(['re','ad']|join)() }}</text>
+</svg>
+
+
+```
+
+![/images/writeups/pitctf-web-chall/image43.png](/images/writeups/pitctf-web-chall/image43.png)
+
+![/images/writeups/pitctf-web-chall/image44.png](/images/writeups/pitctf-web-chall/image44.png)
+
+Lấy thành công tên host, chứng tỏ đã RCE. Tiếp theo ta tìm tên file flag trong toàn hệ thống: `{{ lipsum|attr(['\x5f','\x5f','glo','bals','\x5f','\x5f']|join)|attr('get')('os')|attr(['po','pen']|join)('find / -maxdepth 6 -type f -iname \*flag\* -print 2>/dev/null')|attr(['re','ad']|join)() }}`
+
+![/images/writeups/pitctf-web-chall/image45.png](/images/writeups/pitctf-web-chall/image45.png)
+
+Xuất hiện file flag, tiến hành mở file: `{{ lipsum|attr(['\x5f','\x5f','glo','bals','\x5f','\x5f']|join)|attr('get')('os')|attr(['po','pen']|join)('cat /flag_eae72c548fec5df794e48bc95f2fd9b4.txt')|attr(['re','ad']|join)() }}`
+
+![/images/writeups/pitctf-web-chall/image46.png](/images/writeups/pitctf-web-chall/image46.png)
+
+## LEMON MELON COOKIE
+
+![/images/writeups/pitctf-web-chall/image47.png](/images/writeups/pitctf-web-chall/image47.png)
+
+Trang web là một mini game.
+
+![/images/writeups/pitctf-web-chall/image48.png](/images/writeups/pitctf-web-chall/image48.png)
+
+Trong burp, xuất hiện cơ chế phân quyền dựa trên tham số user.
+
+![/images/writeups/pitctf-web-chall/image49.png](/images/writeups/pitctf-web-chall/image49.png)
+
+Thử chèn vào admin.
+
+![/images/writeups/pitctf-web-chall/image50.png](/images/writeups/pitctf-web-chall/image50.png)
+
+Request thành công, chứng tỏ có BAC. Ta sẽ thay cookie này trên trình duyệt
+
+![/images/writeups/pitctf-web-chall/image51.png](/images/writeups/pitctf-web-chall/image51.png)
+
+Xuất hiện nút ấn Staff Portal trỏ về login.
+
+![/images/writeups/pitctf-web-chall/image52.png](/images/writeups/pitctf-web-chall/image52.png)
+
+Có lỗi hiện ra, có thể đây là SQLI.
+
+Ngoài ra, ta phát hiện chức năng cập nhật điểm số khi chơi.
+
+![/images/writeups/pitctf-web-chall/image53.png](/images/writeups/pitctf-web-chall/image53.png)
+
+Ta thử thay ký tự đặc biệt vào tham số
+
+![/images/writeups/pitctf-web-chall/image54.png](/images/writeups/pitctf-web-chall/image54.png)
+
+Xuất hiện câu truy vấn bị lộ UPDATE '' SET `points` = '10' WHERE `id` = '14'
+
+Truy vấn trên không qua một bước parameterized query/prepared statement nào, đây là SQLI.
+
+Tiếp theo, tạo một bcrypt hash cho mật khẩu x, sau đó dùng SQLi để ghi đè trường password của tài khoản admin bằng hash này:
+
+![/images/writeups/pitctf-web-chall/image55.png](/images/writeups/pitctf-web-chall/image55.png)
+
+Câu query đích cần thực hiện
+
+```
+UPDATE tbl_users
+SET password='$2y$05$.FTdGXVOgCFtpDZLUi66LObVqiJPnnZj1YXRQ6P.P6BJ0Pyxi8NfW'
+WHERE username='administrator'
+```
+
+![/images/writeups/pitctf-web-chall/image56.png](/images/writeups/pitctf-web-chall/image56.png)
+
+Ghi đè thành công, tiến hành đăng nhập vào admin với pass là “x”
+
+![/images/writeups/pitctf-web-chall/image57.png](/images/writeups/pitctf-web-chall/image57.png)
+
+Đã vào dc admin, tại đây có tính năng xem log, cho phép nhập url để nhận lại response -> nghi vấn SSRF. Thử payload gửi res vào ip nội bộ.
+
+![/images/writeups/pitctf-web-chall/image58.png](/images/writeups/pitctf-web-chall/image58.png)
+
+Kết quả trả về HTML, trong đó có đoạn location.href = 'login.jsp?jsessionid=3bac1bb3252212b1704d9824dd9d803b'
+
+Đây là dấu hiệu của database engine H2 – thường dùng cho dev/test/embedded database trong java. 
+
+Tiếp tục dùng SSRF để đăng nhập tới H2 console.
+
+![/images/writeups/pitctf-web-chall/image59.png](/images/writeups/pitctf-web-chall/image59.png)
+
+```
+Response chứa <form method="post" action="login.do?jsessionid=962d0d4b7cc44fc97d6f534846f0f444
+" id="login">. Xác nhận đây là form đăng nhập của H2 console, hành động này trỏ tới login.do.
+```
+
+Tiếp theo, ta sẽ đăng nhập bằng cấu hình mặc định của H2 Embedded, với user là sa, password rỗng, driver org.h2.Driver, connection URL dạng jdbc:h2:mem:`<tên_db>`.
+
+![/images/writeups/pitctf-web-chall/image60.png](/images/writeups/pitctf-web-chall/image60.png)
+
+Đăng nhập H2 console thành công.
+
+Để thao tác được với H2, ta sẽ tìm hiểu cú pháp.
+
+Đầu tiên tạo request viết một hàm tên LISTDIR — chức năng: đưa vào 1 đường dẫn thư mục, nó trả về danh sách các file bên trong.
+
+![/images/writeups/pitctf-web-chall/image61.png](/images/writeups/pitctf-web-chall/image61.png)
+
+Tiếp theo, gọi hàm LISTDIR để xem file trong /data
+
+![/images/writeups/pitctf-web-chall/image62.png](/images/writeups/pitctf-web-chall/image62.png)
+
+Đã xuất hiện file flag. Cuối cùng , mở file.
+
+![/images/writeups/pitctf-web-chall/image63.png](/images/writeups/pitctf-web-chall/image63.png)
