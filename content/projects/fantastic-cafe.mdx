@@ -1,0 +1,415 @@
+---
+title: "Fantastic Cafe — Hệ thống Gọi món qua Mã QR cho Quán Cà phê"
+description: "Hệ thống gọi món bằng mã QR cho quán cà phê, gồm cổng khách hàng, nhân viên và quản trị viên: thu tiền trước khi pha chế, màn hình KDS thời gian thực, kho nguyên liệu theo công thức, voucher, tích điểm, đặt bàn và AI Barista. Xây dựng bằng React, Express, MongoDB, Redis và Socket.IO."
+date: "2026-12-02"
+category: "project"
+tags: ["web", "react", "nodejs", "mongodb", "redis", "socket-io", "docker", "typescript", "security"]
+thumbnail: ""
+external_link: ""
+github_link: "https://github.com/tungduongNT332/Fantastic_Cafe"
+---
+
+## 1. Tổng Quan
+
+**Fantastic Cafe** là hệ thống gọi món qua mã QR dành cho quán cà phê, được xây dựng trong khuôn khổ bài tập lớn học phần **Lập trình Web** tại Học viện Công nghệ Bưu chính Viễn thông (PTIT), Khoa An toàn thông tin.
+
+Khách ngồi tại bàn quét mã QR để xem thực đơn, nhờ trợ lý AI gợi ý món, gọi món và theo dõi đơn ngay trên điện thoại mà không cần cài ứng dụng hay tạo tài khoản. Nhân viên thu tiền trước khi pha chế; quầy pha chế nhận đơn theo thời gian thực trên màn hình KDS (Kitchen Display System). Quản trị viên quản lý thực đơn, bàn, nhân sự, kho, khuyến mãi, doanh thu và tình trạng vận hành của toàn hệ thống.
+
+Mục tiêu kỹ thuật của dự án không chỉ dừng ở việc hiện thực các chức năng, mà còn là bảo đảm **tính đúng đắn của dữ liệu tiền và kho** trong điều kiện nhiều thiết bị, nhiều nhân viên thao tác đồng thời, cũng như **cô lập quyền truy cập** giữa các nhóm người dùng.
+
+<Alert type="important">
+Đây là dự án học tập. Hệ thống chưa tích hợp cổng thanh toán trực tuyến và mới được chạy ở môi trường production cục bộ bằng Docker Compose. Danh sách đầy đủ các hạn chế được nêu ở Mục 13.
+</Alert>
+
+## 2. Điểm Nổi Bật
+
+| Nhóm | Mô tả |
+|---|---|
+| **Gọi món không cần ứng dụng** | Quét QR là vào đúng bàn. Nhiều điện thoại cùng bàn dùng chung một phiên phục vụ nhưng mỗi thiết bị chỉ thấy đơn của mình. |
+| **Thu tiền trước, pha chế sau** | Đơn chỉ vào màn hình pha chế khi nhân viên xác nhận đã nhận đủ tiền; có khóa chống hai nhân viên cùng thu một bàn. |
+| **Thời gian thực** | KDS, danh sách yêu cầu và trang theo dõi đơn cập nhật qua Socket.IO; sự kiện đi qua transactional outbox nên không bị mất khi xảy ra sự cố giữa chừng. |
+| **Tiền và kho luôn đúng** | Transaction MongoDB, khóa lạc quan, idempotency, bản chụp giá và hóa đơn bất biến; các tình huống tranh chấp đều có kiểm thử chứng minh. |
+| **Kho theo công thức (BOM)** | Giữ nguyên liệu khi đặt, trừ khi pha chế, trả lại khi hủy; tự ẩn món hết nguyên liệu ở mọi nơi khách nhìn thấy. |
+| **Voucher và tích điểm** | Mọi con số giảm giá do server tính, không thể chỉnh sửa phía trình duyệt. |
+| **AI Barista an toàn** | Mô hình ngôn ngữ chỉ trích xuất ý định, backend tự chọn món từ thực đơn thật; có chế độ dự phòng theo luật. |
+| **Phân quyền chặt** | Ba cổng truy cập tách biệt, hai cụm API (khách / nội bộ), QR ký HMAC có thể thu hồi, chống CSRF, giới hạn tần suất bằng Redis. |
+| **Có thể vận hành thật** | Docker Compose nhiều tiến trình, worker nền có heartbeat, trang giám sát vận hành, phát hiện bất thường, sao lưu và khôi phục. |
+
+## 3. Tác Nhân và Ba Cổng Truy Cập
+
+| Tác nhân | Cổng (Docker) | Xác thực | Vai trò chính |
+|---|---|---|---|
+| **Khách hàng** | 8080 | Cookie phiên khách sau khi quét QR, không cần tài khoản | Xem thực đơn, đặt món, theo dõi đơn, gọi nhân viên, đánh giá |
+| **Thành viên** | 8080 | Số điện thoại và mật khẩu | Dùng voucher, tích và đổi điểm, đặt bàn trước |
+| **Nhân viên** (`STAFF`) | 8081 | Email và mật khẩu, access token kết hợp refresh token | Quản lý bàn và phiên, thu tiền, KDS, ca thu ngân, chấm công |
+| **Quản trị viên** (`ADMIN`) | 8082 | Email và mật khẩu, access token kết hợp refresh token | Toàn bộ quản trị, báo cáo, vận hành |
+| **Chủ quán** | 8082 | Là tài khoản `ADMIN` đang hoạt động được tạo sớm nhất | Như quản trị viên, đồng thời là người duy nhất quản lý các tài khoản quản trị khác |
+
+Khi chạy bằng Docker, mỗi cổng chỉ chuyển tiếp đúng nhóm API của vai trò tương ứng; gọi API sai cổng sẽ nhận lỗi 404. Ở chế độ phát triển, cả ba vai trò dùng chung cổng 5173.
+
+## 4. Chức Năng Chi Tiết
+
+### 4.1. Khách hàng
+
+**Vào bàn và phiên phục vụ**
+- Quét mã QR cố định dán tại bàn (`/t/<token>`). Nếu bàn chưa có phiên, server tự mở phiên mới; nếu đã có, thiết bị tham gia phiên hiện tại với một `participantId` riêng. Hai thiết bị quét cùng lúc trên bàn trống chỉ tạo ra một phiên.
+- Phiên có ba trạng thái: `OPEN` (đang phục vụ), `CHECKOUT` (đang thanh toán, không gọi thêm) và `CLOSED` (đã đóng, hóa đơn đã chốt). Khi phiên đóng, quyền của mọi thiết bị khách bị thu hồi.
+- Phiên tự mở nhưng không phát sinh đơn nào sau 60 phút sẽ tự đóng.
+
+**Thực đơn và tìm kiếm**
+- Thực đơn theo danh mục, món có nhiều size với giá riêng, mức đường, mức đá, topping, ảnh và mô tả. Đầu trang là 10 món bán chạy nhất trong 30 ngày gần nhất.
+- Tìm kiếm tiếng Việt có dấu hoặc không dấu, chấp nhận gõ sai nhẹ, hiểu nhóm món và ngân sách (ví dụ "dưới 50k"); có bộ lọc không caffeine, không sữa. Toàn bộ pipeline này chạy theo luật, không gọi mô hình AI.
+
+**AI Barista**
+- Khách nhập câu tự nhiên, ví dụ "mình thích vị chua nhẹ, không cà phê, dưới 50 nghìn"; hệ thống trả về tối đa 3 món đang bán kèm ảnh, giá và lý do gợi ý.
+- Nguyên tắc thiết kế: **AI chỉ đề xuất, backend quyết định**. Mô hình chỉ nhận câu của khách cùng một danh sách tag giới hạn để trích xuất ý định (khẩu vị, ngân sách, điều kiện). Backend lọc cứng từ MongoDB (đang bán, đủ nguyên liệu, đúng ngân sách, caffeine, sữa), tự xếp hạng và viết lý do. Mô hình không bao giờ nhận toàn bộ thực đơn và không tự đặt đơn.
+- Khi AI không được bật hoặc gặp lỗi, hệ thống chuyển sang chấm điểm theo luật và ghi rõ chế độ này trên giao diện.
+
+**Giỏ hàng và đặt món**
+- Giỏ hàng lưu theo từng thiết bị (Zustand), giữ nguyên khi mất mạng nhưng chỉ gửi đơn khi trực tuyến.
+- **Báo giá có chữ ký:** `POST /orders/quote` buộc server tính lại giá toàn bộ giỏ từ dữ liệu thật và trả về báo giá ký HMAC, gắn với thiết bị, phiên bàn, nội dung giỏ, ưu đãi và tổng tiền, hiệu lực 2 phút. Giá phía client chỉ mang tính tham khảo.
+- **Đặt đơn** `POST /orders` kèm báo giá và header `Idempotency-Key`; gửi lại cùng khóa sẽ trả đúng đơn cũ chứ không tạo đơn thứ hai. Nếu giá hoặc tình trạng món vừa thay đổi, server trả `QUOTE_CHANGED` để khách xác nhận lại.
+- Giới hạn: mỗi món tối đa 50 phần; mỗi thiết bị tối đa 3 đơn đang chờ thanh toán cùng lúc.
+
+**Theo dõi đơn, gọi nhân viên, đánh giá**
+- Trang "Đơn của tôi" cập nhật theo thời gian thực. Khách tự hủy được đơn chưa trả tiền; với đơn đã trả tiền nhưng chưa pha chế, khách gửi yêu cầu hủy kèm lý do cho nhân viên.
+- Nút gọi nhân viên và yêu cầu hỗ trợ thanh toán (tối đa 6 yêu cầu mỗi phút mỗi bàn).
+- Đánh giá 1–5 sao kèm nhận xét cho từng đơn đã thanh toán và phục vụ; mỗi đơn đánh giá một lần, chỉ thiết bị đã đặt đơn mới được đánh giá.
+
+### 4.2. Nhân viên
+
+- **Bàn và phiên:** xem bàn trống, đang phục vụ, chờ thanh toán; mở phiên thủ công, chuyển bàn, đóng phiên (chỉ khi mọi đơn đã phục vụ hoặc hủy và không còn nợ), xem và in hóa đơn.
+- **Thu tiền:** bấm "Kiểm tra & nhận tiền" để nhận quyền thu của bàn trong 2 phút (tự gia hạn mỗi 30 giây khi hộp thoại còn mở, tự trả khi đóng); nhân viên khác sẽ thấy thông báo bàn đang được thu. Hỗ trợ thu từng phần hoặc thu đủ, theo phương thức tiền mặt, chuyển khoản đã kiểm tra hoặc khác. Thu đủ thì đơn chuyển từ `AWAITING_PAYMENT` sang `PENDING` và xuất hiện trên KDS.
+- **KDS:** bốn cột Chờ xác nhận, Đã nhận, Đang pha, Sẵn sàng. Mỗi thẻ hiển thị bàn, giờ đặt, số phút chờ, món, tùy chọn, ghi chú và topping. Đơn nằm quá lâu ở một bước bị gắn nhãn "Quá hạn" (quá 5 phút ở bước chờ, đã nhận, sẵn sàng; quá 10 phút ở bước đang pha).
+- **Hủy và hoàn tiền:** khi duyệt yêu cầu hủy đơn đã thu tiền, nhân viên xác nhận đã hoàn tiền thực tế; trong cùng một transaction, đơn chuyển `CANCELLED`, khoản thu chuyển `REFUNDED`, đồng thời nguyên liệu, lượt voucher và điểm đã đổi được hoàn trả. Phần mềm chỉ ghi nhận, việc trả tiền do nhân viên thực hiện.
+- **Điều chỉnh khoản thu:** gồm ba loại — hủy ghi nhận, sửa phương thức, chuyển sang đúng đơn. Khoản gốc không bị xóa mà được đảo bằng bản ghi mới có liên kết; yêu cầu của nhân viên cần quản trị viên duyệt.
+- **Ca thu ngân:** mở ca với tiền đầu ca, chốt ca với tiền đếm thực tế. Tiền dự kiến bằng tiền đầu ca cộng tiền mặt thu trừ tiền mặt hoàn; nếu có chênh lệch thì bắt buộc nhập lý do. Toàn quán chỉ có một ca mở tại một thời điểm.
+- **Quản lý hết món:** bật hoặc tắt món, size, topping; trang ghi rõ món nào bị ẩn do thiếu nguyên liệu.
+
+### 4.3. Quản trị viên
+
+- **Dashboard:** thực thu ròng (tiền đã thu trừ tiền đã hoàn, điều chỉnh), so sánh với kỳ trước, số đơn và tỉ lệ hủy; doanh thu theo ngày và theo giờ, giờ cao điểm, tiền món theo danh mục, thực thu theo phương thức, Top 5 sản phẩm. Lọc theo khoảng ngày (giờ Việt Nam), xuất CSV (UTF-8 BOM để mở đúng bằng Excel) được xử lý ở worker nền.
+- **Thực đơn:** danh mục, món (nhiều size, tag hương vị, caffeine, sữa, ảnh) và topping. Món đã bán chỉ được lưu trữ và khôi phục chứ không xóa hẳn, để đơn và hóa đơn cũ không mất liên kết.
+- **Bàn và QR:** xem và tải QR tĩnh có chữ ký HMAC; chức năng "Cấp lại khóa" làm mã đã in mất hiệu lực ngay lập tức.
+- **Nhân viên:** tạo, sửa, khóa, đặt lại mật khẩu, xóa mềm. Chỉ chủ quán được tạo hoặc quản lý tài khoản quản trị; không ai tự khóa hay tự hạ quyền của chính mình.
+- **Hóa đơn, khoản thu, đánh giá:** tra cứu và in lại hóa đơn, sổ khoản thu và duyệt điều chỉnh, thống kê điểm đánh giá.
+- **Vận hành:** trạng thái MongoDB, Redis và worker; số bàn đang phục vụ, đơn đang xử lý; danh sách sự kiện outbox và công việc nền lỗi để phát lại (có ghi audit); cảnh báo bất thường.
+
+### 4.4. Kho Nguyên liệu, Voucher và Thành viên
+
+**Kho nguyên liệu theo công thức (BOM)**
+- Khai báo nguyên liệu (gam, mililit hoặc cái), ngưỡng cảnh báo sắp hết và giá vốn tham khảo. Số lượng được lưu dưới dạng số nguyên theo 1/1000 đơn vị để tránh sai số số thực.
+- Công thức định lượng cho từng món và topping trên một phần; size khác định lượng có công thức riêng thay thế công thức nền.
+- Nhập kho, xuất khác hoặc hao hụt, kiểm kê tồn thực tế — mỗi thao tác bắt buộc có lý do, kèm `Idempotency-Key` và version, và được ghi vào sổ kho bất biến.
+- **Giữ – trừ – trả:** đặt đơn thì giữ nguyên liệu (`RESERVE`); chuyển sang Đang pha thì trừ tồn thật (`CONSUME`); hủy trước khi pha thì trả phần giữ (`RELEASE`). Mọi thay đổi nằm trong cùng transaction với đơn. Lượng có thể dùng bằng tồn thực trừ lượng đang giữ.
+- **Tự động báo hết món:** trạng thái còn bán được tính lại mỗi lần đọc thực đơn từ tồn kho mới nhất. Món không đủ nguyên liệu bị ẩn ở thực đơn, tìm kiếm, AI Barista và bị từ chối khi đặt; nhập thêm hàng thì tự bán lại.
+
+**Voucher**
+- Giảm số tiền cố định hoặc theo phần trăm; có đơn tối thiểu, mức giảm tối đa, thời gian hiệu lực, tổng số lượt, giới hạn lượt mỗi thành viên, chỉ dành cho thành viên và tùy chọn cho phép dùng kèm điểm.
+- Đặt đơn thì giữ lượt voucher; chuyển sang Đang pha thì lượt chuyển thành "đã dùng"; hủy trước đó thì trả lượt đúng một lần.
+
+**Thành viên và điểm tích lũy**
+- Đăng ký bằng tên, số điện thoại di động Việt Nam (dạng `0…` hoặc `+84…` được chuẩn hóa về cùng một tài khoản) và mật khẩu. Số điện thoại là tên đăng nhập; hệ thống không dùng SMS.
+- Mật khẩu băm bcrypt; nhập sai 6 lần thì khóa đăng nhập 15 phút; đổi mật khẩu hoặc khóa tài khoản sẽ thu hồi mọi phiên cũ.
+- **Quy tắc điểm:** 1 điểm tương đương 1.000đ. Đổi tối đa 50% số tiền còn lại sau voucher và không vượt số dư. Tích ⌊tổng sau ưu đãi / 10.000⌋ điểm, chỉ cộng khi đơn vừa **đã thanh toán** vừa **đã phục vụ**, và đúng một lần. Voucher được trừ trước, điểm được trừ sau.
+- Sổ điểm (`EARN`, `REDEEM`, `RETURN`) là bất biến; quản trị viên xem được lịch sử nhưng không có chức năng sửa tay số dư.
+
+### 4.5. Đặt bàn trước theo khung giờ
+
+- Mỗi lượt giữ chỗ kéo dài **60 phút**; giờ đến từ 15 phút đến 7 ngày tới; tối đa 30 khách, một bàn đủ chỗ, không ghép bàn. Hai khoảng thời gian trên cùng một bàn không được chồng nhau.
+- **Chống đặt trùng:** khóa bàn trong transaction khi đặt; mỗi yêu cầu mang `requestId` (UUID) và hash nội dung nên gửi lại không tạo lịch thứ hai.
+- **Check-in:** nhân viên bấm "Khách đã đến" trong khoảng từ 15 phút trước giờ hẹn đến hết thời hạn đến; check-in mở đúng một phiên bàn.
+- **Tự nhả bàn và no-show:** quá giờ hẹn 15 phút, lịch hết hạn, bị đánh dấu `NO_SHOW` và bàn được nhả. Scheduler quét mỗi 30 giây, đồng thời phép tính bàn trống luôn bỏ qua lịch quá hạn kể cả khi tác vụ nền chưa chạy.
+- **Vòng đời:** `CONFIRMED` → `CHECKED_IN` → `COMPLETED`; hoặc `CONFIRMED` → `CANCELLED` / `NO_SHOW`.
+
+### 4.6. Lịch ca, Chấm công và Hiệu suất Nhân viên
+
+- **Xếp lịch ca theo tuần:** tạo, sửa, hủy ca (hủy cần lý do); ca tối đa 16 giờ, cho phép qua đêm; một nhân viên không có hai ca chồng nhau. Chức năng sao chép lịch tuần có bước xem trước và xác nhận, thực hiện trong một transaction.
+- **Chấm công:** dùng giờ của server, không nhận giờ từ trình duyệt; vào ca được từ 30 phút trước giờ bắt đầu; phút trễ tính sau dung sai 5 phút. Quản trị viên điều chỉnh giờ thực tế khi ghi sai (bắt buộc lý do, lưu giá trị trước và sau trong nhật ký, không sửa giờ bấm gốc).
+- **KPI từng nhân viên:** số đơn ở từng công đoạn KDS gắn với người bấm, thời gian pha chế trung bình, số sao trung bình của các đơn đã giao, giờ theo lịch so với giờ thực tế, số ca vắng và trễ.
+- **Cảnh báo thiếu người và gợi ý giờ cao điểm:** quản trị viên đặt số người tối thiểu theo khung giờ; hệ thống đề xuất số người từ lịch sử 4 tuần, và đề xuất chỉ là bản nháp cho đến khi quản trị viên bấm Lưu.
+- Mọi ngày giờ dùng múi giờ **Asia/Ho_Chi_Minh (UTC+7)**, không phụ thuộc máy người dùng.
+
+### 4.7. Các Chức năng Bổ sung
+
+- **Tặng đồ uống cho bàn khác:** khách chọn bàn nhận, món và lời nhắn, gửi ẩn danh hoặc hiện bàn gửi. Đơn thuộc phiên của người gửi (tiền, kho, hóa đơn tính ở bàn gửi) và KDS giao đúng bàn nhận.
+- **Jukebox:** khách bình chọn bài hát, quầy chọn bài phát; máy nối loa giữ quyền phát bằng lease 30 giây với heartbeat 10 giây.
+- **Ảnh in tem dán cốc và latte art:** khách tải ảnh (JPEG, PNG, WebP, tối đa 4 MB); server giải mã thật, chuẩn hóa và loại bỏ EXIF. Không dùng AI và không gửi ảnh cho bên thứ ba.
+- **PWA:** có thể thêm vào màn hình chính, giữ giao diện và giỏ khi mất mạng; đơn chỉ được gửi khi trực tuyến.
+
+### 4.8. Giám sát và Phát hiện Bất thường
+
+- **Trang Vận hành** tự làm mới mỗi 30 giây: kết nối MongoDB và Redis, heartbeat các worker, tiến độ đơn theo cột KDS, sự kiện outbox và công việc nền lỗi.
+- **Metrics:** endpoint `GET /metrics` theo định dạng Prometheus (không công khai ra Nginx), gồm số request, độ trễ, sự kiện nghiệp vụ và thời gian từng công đoạn đơn. Log dạng JSON có `requestId` và che thông tin nhạy cảm.
+- **Phát hiện bất thường** theo luật và thống kê (không phải học máy): bốn bộ phát hiện — tỉ lệ lỗi HTTP, độ trễ p95 của API, thời gian pha chế p95, tỉ lệ hủy đơn. Hệ thống so sánh cửa sổ 15 phút hiện tại với baseline 60 phút liền trước, cần tối thiểu 20 mẫu; chưa đủ dữ liệu thì ghi rõ thay vì suy diễn. Cảnh báo có vòng đời `OPEN → ACKNOWLEDGED → CLOSED` và được ghi audit.
+
+## 5. Luồng Nghiệp vụ Chính
+
+Một ngày vận hành đi qua chín bước nối tiếp:
+
+1. **Chuẩn bị (quản trị viên):** tài khoản nhân viên, thực đơn và giá, bàn và mã QR, tồn kho, voucher.
+2. **Mở ca (nhân viên):** đăng nhập cổng nhân viên, mở ca thu ngân với tiền đầu ca.
+3. **Khách quét QR, chọn món, đặt món:** phiên bàn tự mở, báo giá có chữ ký, đơn ở trạng thái chờ thanh toán; nguyên liệu và lượt voucher được giữ.
+4. **Thu tiền (nhân viên):** nhận quyền thu bàn, ghi nhận khoản thu; đủ tiền thì đơn lên KDS.
+5. **Pha chế (KDS):** Chờ xác nhận → Đã nhận → Đang pha (trừ nguyên liệu) → Sẵn sàng → Đã phục vụ (cộng điểm cho thành viên).
+6. **Gọi nhân viên và yêu cầu hỗ trợ** trong suốt phiên.
+7. **Đóng phiên, chốt hóa đơn, đánh giá:** hóa đơn bất biến, quyền của khách bị thu hồi.
+8. **Luồng ngoại lệ:** hủy đơn và hoàn tiền, điều chỉnh khoản thu có quản trị viên duyệt.
+9. **Chốt ca thu ngân và đối soát, thống kê doanh thu, giám sát vận hành.**
+
+### Máy trạng thái của đơn hàng
+
+| Trạng thái | Ý nghĩa | Chuyển tiếp hợp lệ |
+|---|---|---|
+| `AWAITING_PAYMENT` | Đơn mới, chờ nhân viên thu tiền | Thu đủ → `PENDING`; hủy → `CANCELLED` |
+| `PENDING` | Đã thu đủ, chờ quầy nhận | → `CONFIRMED`; hủy kèm hoàn tiền → `CANCELLED` |
+| `CONFIRMED` | Quầy đã nhận đơn | → `PREPARING`; hủy kèm hoàn tiền → `CANCELLED` |
+| `PREPARING` | Đang pha chế, nguyên liệu bị trừ khỏi kho | → `READY` |
+| `READY` | Đã pha xong | → `SERVED` |
+| `SERVED` | Đã phục vụ; thành viên được cộng điểm | Kết thúc |
+| `CANCELLED` | Đã hủy; trả nguyên liệu, lượt voucher, điểm | Kết thúc |
+
+Server kiểm tra trạng thái hiện tại và `version` trước mỗi lần chuyển, nên client không thể đặt trạng thái tùy ý, không thể nhảy cóc hay lùi bước, và khi hai nhân viên bấm cùng lúc thì chỉ một thao tác thành công.
+
+## 6. Kiến Trúc Hệ Thống
+
+Hệ thống là **modular monolith**: một mã nguồn nhưng chạy thành nhiều tiến trình có vai trò khác nhau, dùng chung MongoDB và Redis.
+
+```text
+Khách     :8080 ─► Nginx ─► Guest API (A, B) ───┐
+Nhân viên :8081 ─► Nginx ─┐                      ├─► MongoDB (replica set)
+Quản trị  :8082 ─► Nginx ─┴► Internal API (A, B)─┤
+                                                 ├─► Redis
+Worker: scheduler · realtime · report ◄──────────┘
+```
+
+- **Hai cụm API:** lưu lượng điện thoại của khách vào cụm Guest; nhân viên và quản trị viên vào cụm Internal. Nhờ vậy lượng khách đông không làm chậm màn hình thu tiền và pha chế. Biến `TRAFFIC_CLASS` khiến mỗi instance trả 404 khi bị gọi sai cụm.
+- **Ba worker nền:**
+  - `scheduler`: giữ quyền lãnh đạo bằng leader lease, chạy các tác vụ theo lịch (đóng phiên bỏ quên, quét no-show, hết hạn lời mời quà, phát hiện bất thường) và relay outbox.
+  - `realtime`: lấy sự kiện từ hàng đợi Redis rồi phát qua Socket.IO tới đúng phòng.
+  - `report`: tạo báo cáo CSV theo yêu cầu để không chiếm tài nguyên của API.
+- **MongoDB replica set** là bắt buộc, vì việc đặt đơn, giữ nguyên liệu, giữ voucher, trừ điểm, ghi nhật ký và sự kiện phải cùng thành công hoặc cùng thất bại.
+- **Redis:** giới hạn tần suất, cache thực đơn, hàng đợi công việc nền có retry và dead-letter, Socket.IO adapter, bộ đếm HTTP cho phát hiện bất thường.
+
+### Kiến trúc bốn tầng của backend
+
+| Tầng | Trách nhiệm | Ví dụ |
+|---|---|---|
+| Route | Khai báo đường dẫn, gắn middleware xác thực, phân quyền, CSRF, giới hạn tần suất | `guestRoutes.ts`, `paymentRoutes.ts` |
+| Controller | Đọc request, kiểm tra bằng schema Zod, gọi service, trả response chuẩn | `orderController.ts` |
+| Service | Toàn bộ nghiệp vụ, mở transaction, ghi audit và sự kiện outbox | `orderService.ts`, `inventoryService.ts` |
+| Repository | Nơi duy nhất truy vấn MongoDB, phương thức đặt tên theo nghiệp vụ | `orderRepository.ts`, `voucherRepository.ts` |
+
+Script `server/scripts/check-boundaries.ts` chạy cùng lệnh lint và báo lỗi nếu controller import trực tiếp model Mongoose, hoặc nếu service, middleware, route import model để truy vấn thay vì đi qua repository. Nhờ đó ranh giới giữa các tầng được kiểm tra tự động chứ không chỉ dựa vào quy ước.
+
+### Thời gian thực bằng Transactional Outbox
+
+Nếu phát sự kiện ngay lúc ghi dữ liệu, server có thể ghi xong đơn nhưng gặp sự cố trước khi phát, khiến KDS không bao giờ thấy đơn đó. Để tránh tình huống này, hệ thống áp dụng mẫu **transactional outbox**:
+
+1. Sự kiện được ghi vào collection `outboxevents` **trong cùng transaction** với đơn hàng.
+2. Relay (ở worker scheduler) nhận sự kiện bằng lease, đẩy sang hàng đợi Redis rồi mới đánh dấu đã phát.
+3. Worker realtime phát sự kiện qua Socket.IO tới đúng phòng.
+
+Nếu Redis lỗi, sự kiện vẫn nằm trong MongoDB để thử lại với backoff; sự kiện lỗi nhiều lần có thể được quản trị viên phát lại. Phía nhận được thiết kế để chịu được sự kiện trùng. Mỗi sự kiện có mã, phiên bản và phạm vi phát (`all`, `staff`, `session`, `guest`) nên khách chỉ nhận sự kiện của bàn và thiết bị mình. Khi mất kết nối socket, client vẫn lấy dữ liệu qua REST và polling dự phòng.
+
+## 7. Mô Hình Dữ Liệu
+
+| Nhóm | Collection | Ghi chú thiết kế |
+|---|---|---|
+| Tài khoản | `users`, `refreshsessions` | `authVersion` tăng khi đổi quyền, mật khẩu hoặc khóa để thu hồi phiên cũ; refresh token chỉ lưu dạng băm |
+| Thực đơn | `categories`, `products`, `toppings` | Món đã bán chỉ được lưu trữ; size có giá riêng |
+| Bàn và phiên | `tables`, `tablesessions`, `guestsessions` | Chỉ một phiên hoạt động mỗi bàn (partial unique index); `staticQrEpoch` tăng khi cấp lại khóa |
+| Đơn và tiền | `orders`, `payments`, `paymentcorrections`, `bills`, `cashshifts`, `reviews` | Đơn lưu bản chụp tên và giá; unique theo phiên và `Idempotency-Key`; khoản thu không xóa, chỉ đảo |
+| Kho | `ingredients`, `recipes`, `stockmovements` | `onHand`, `reserved`, `version`; sổ kho bất biến |
+| Khuyến mãi | `vouchers`, `voucheruses`, `members`, `membersessions`, `pointentries` | Sổ điểm unique theo đơn và loại; mỗi đơn một lượt voucher |
+| Đặt bàn | `reservations` | Unique theo người đặt và `requestId`; chỉ mục theo bàn và khoảng thời gian |
+| Nhân sự | `workshifts`, `staffingpolicies`, `workactivities`, `workschedulecopies` | Ca, giờ chấm gốc và hiệu lực, hoạt động KDS theo người và ca |
+| Hệ thống | `auditlogs`, `outboxevents`, `anomalyalerts`, `migrationstates` | Nhật ký ghi cùng transaction với dữ liệu nghiệp vụ |
+
+Chỉ mục và collection được tạo bằng **migration có khóa và checksum** (`npm run db:migrate`); ở môi trường production, Mongoose không tự tạo chỉ mục.
+
+## 8. Thiết Kế API
+
+API theo kiểu REST, tiền tố `/api/v1`, phản hồi JSON thống nhất:
+
+```json
+{ "success": true, "data": {} }
+{ "success": false, "error": { "code": "...", "message": "...", "details": {} }, "requestId": "..." }
+```
+
+Mã lỗi nghiệp vụ được đặt tên rõ ràng, ví dụ `IDEMPOTENCY_CONFLICT`, `STATE_TRANSITION_INVALID`, `PAYMENT_CLAIMED`, `QUOTE_CHANGED`, `INSUFFICIENT_STOCK`, `VOUCHER_EXHAUSTED`, `INGREDIENT_IN_USE`. Lỗi kiểm tra dữ liệu (HTTP 422) nêu lý do cụ thể cho từng trường bằng tiếng Việt.
+
+| Nhóm | Ví dụ đường dẫn | Quyền truy cập |
+|---|---|---|
+| Xác thực nội bộ | `/auth/login`, `/auth/refresh`, `/auth/me` | Công khai (30 lần/phút) hoặc đã đăng nhập |
+| Thực đơn | `/categories`, `/products`, `/menu/search` | Công khai |
+| Khách | `/table-sessions/join`, `/orders/quote`, `/orders`, `/service-requests`, `/ai/recommendations` | Cookie phiên khách, CSRF, giới hạn theo bàn |
+| Thành viên | `/members/register`, `/members/login`, `/members/points` | Công khai có CSRF; cookie thành viên |
+| Nhân viên | `/staff/tables`, `/staff/orders`, `/staff/orders/:id/payments`, `/staff/cash-shifts` | `STAFF` hoặc `ADMIN` |
+| Quản trị | `/admin/users`, `/admin/inventory`, `/admin/vouchers`, `/admin/reports`, `/admin/operations` | Chỉ `ADMIN` |
+| Sức khỏe | `/healthz`, `/readyz`, `/metrics` | Không đi qua Nginx công khai |
+
+## 9. Bảo Mật
+
+- **Mật khẩu:** băm bằng bcrypt; tài khoản thành viên bị khóa tạm sau nhiều lần nhập sai.
+- **Phiên nhân viên và quản trị:** access token JWT hạn 15 phút; refresh token được xoay vòng sau mỗi lần làm mới, lưu trong cookie HttpOnly (`SameSite=Lax`), server chỉ lưu giá trị băm. Trường `authVersion` tăng khi đổi mật khẩu, đổi quyền hoặc khóa tài khoản, khiến mọi phiên cũ mất hiệu lực ngay.
+- **Phân quyền ở server:** middleware `requireAuth` và `requireRole` áp dụng cho từng API. Một bài kiểm thử tự động duyệt toàn bộ bảng định tuyến để bảo đảm mọi route `/staff` yêu cầu `STAFF` hoặc `ADMIN` và mọi route `/admin` chỉ cho `ADMIN`. Kết nối Socket.IO cũng được kiểm tra vai trò và kiểm tra lại định kỳ.
+- **Quy tắc chủ quán:** chỉ tài khoản quản trị đang hoạt động được tạo sớm nhất mới được tạo, sửa, khóa, đổi mật khẩu hoặc cấp quyền cho tài khoản quản trị khác.
+- **Mã QR:** token `qrs1` ký HMAC, gắn mã bàn và thế hệ khóa, nên khách không thể sửa đường dẫn để vào bàn khác; quản trị viên cấp lại khóa để vô hiệu hóa mã đã in.
+- **Cô lập dữ liệu phía khách:** cookie phiên khách là HttpOnly; mọi truy vấn đơn đều lọc theo `participantId`, nên khách cùng bàn không xem hay hủy được đơn của nhau.
+- **CSRF:** thao tác ghi của khách được đối chiếu `Origin` và `Referer`.
+- **Giới hạn tần suất bằng Redis:** vào bàn 20 lần/phút, đặt đơn 12 lần/phút mỗi bàn, báo giá 60 lần/phút, gọi nhân viên 6 lần/phút, đăng nhập 30 lần/phút, AI 20 lần/phút; vượt ngưỡng trả HTTP 429 kèm thông báo JSON tiếng Việt.
+- **Khác:** `helmet`, CORS theo danh sách nguồn cho phép, giới hạn kích thước JSON 256 KB, log che `authorization`, cookie, mật khẩu, token và khóa API; ảnh tải lên được giải mã và chuẩn hóa thật, từ chối SVG, GIF, PDF; mọi thao tác quan trọng (thu tiền, hoàn tiền, điều chỉnh, kho, tài khoản, ca) đều được ghi vào `auditlogs`.
+
+## 10. Bảo Đảm Tính Đúng Đắn của Dữ liệu
+
+Ba nguyên tắc xuyên suốt toàn hệ thống:
+
+1. **Backend là nguồn sự thật.** Giá, trạng thái và quyền do server quyết định; giá client gửi lên bị bỏ qua, server đọc món, size, topping từ cơ sở dữ liệu và tính lại.
+2. **Lưu bản chụp (snapshot).** Mỗi món trong đơn lưu tên, size và đơn giá tại thời điểm đặt; đơn lưu cả bản chụp ưu đãi và định lượng nguyên liệu; hóa đơn chốt khi đóng phiên là bản cố định. Việc đổi thực đơn hoặc voucher về sau không ảnh hưởng đến đơn và hóa đơn cũ.
+3. **Chống trùng và chống tranh chấp.**
+   - **Idempotency:** đặt đơn, thu tiền, nhập kho, đặt bàn, tạo ca... đều gửi kèm khóa. Gửi lại cùng khóa và cùng nội dung sẽ nhận kết quả cũ; cùng khóa nhưng khác nội dung trả 409. Tính chất này được bảo đảm bởi chỉ mục duy nhất ở mức cơ sở dữ liệu.
+   - **Khóa lạc quan:** đơn, khoản thu, nguyên liệu, voucher, phiên, ca đều có `version`; cập nhật chỉ thành công khi version khớp.
+   - **Cập nhật có điều kiện:** giữ nguyên liệu chỉ khi `onHand − reserved` đủ số cần; dùng voucher chỉ khi `usedCount` nhỏ hơn `maxUses`; trừ điểm chỉ khi số dư đủ.
+   - **Transaction:** các thay đổi liên quan (đơn, khoản thu, kho, voucher, điểm, nhật ký, sự kiện) được ghi trong một transaction MongoDB.
+
+<Alert type="note">
+Integration test chạy trên MongoDB replica set thật thay vì giả lập repository, vì phần dễ sai nhất của hệ thống là transaction và khóa lạc quan. Nhiều bài kiểm thử mô phỏng tranh chấp: hai yêu cầu song song chỉ một yêu cầu thành công, hoặc cố tình gây lỗi giữa chừng rồi kiểm tra mọi thay đổi đã được hoàn tác.
+</Alert>
+
+## 11. Công Nghệ Sử Dụng
+
+| Thành phần | Công nghệ |
+|---|---|
+| Giao diện | React 18, Vite, TypeScript, React Router, TanStack Query, Zustand, Tailwind CSS, Radix UI, Recharts, Socket.IO client |
+| Máy chủ | Node.js 24, Express, TypeScript, Mongoose, Socket.IO, Zod, bcryptjs, JSON Web Token, Pino, sharp |
+| Kiểm tra dữ liệu dùng chung | `packages/contracts` — schema Zod dùng chung cho client và server |
+| Cơ sở dữ liệu | MongoDB 7 chạy replica set (hỗ trợ transaction nhiều tài liệu) |
+| Bộ nhớ đệm, hàng đợi | Redis 7 |
+| AI | API Chat Completions tương thích OpenAI (tùy chọn), có chế độ dự phòng theo luật |
+| Triển khai | Docker Compose, Nginx, Cloudflare Tunnel (tùy chọn) |
+| Kiểm thử | Vitest, Testing Library, Supertest, MongoMemoryReplSet, Playwright, k6 |
+| CI | GitHub Actions (lint, typecheck, test, build) |
+
+### Cấu trúc thư mục
+
+```text
+.
+├── client/                    Giao diện React (khách, nhân viên, quản trị)
+│   └── src/
+│       ├── features/          guest · staff · admin · auth · ai · gifts · jukebox · reservations
+│       ├── layouts/           GuestLayout, StaffLayout, AdminLayout
+│       ├── components/ui/     Button, Card, Modal, Toast... dùng chung
+│       └── store/             Giỏ hàng (Zustand)
+├── server/
+│   ├── src/
+│   │   ├── routes/            Khai báo đường dẫn theo miền nghiệp vụ
+│   │   ├── controllers/       Nhận request, kiểm tra bằng Zod
+│   │   ├── services/          Nghiệp vụ, transaction
+│   │   ├── repositories/      Toàn bộ truy vấn MongoDB
+│   │   ├── models/            Schema Mongoose
+│   │   ├── realtime/          Socket.IO
+│   │   ├── server.ts          Tiến trình API
+│   │   └── worker.ts          Tiến trình worker nền
+│   ├── scripts/               migrate, check-boundaries, drill hàng đợi...
+│   └── e2e/                   Playwright
+├── packages/contracts/        Schema Zod và kiểu dữ liệu dùng chung
+├── docker/nginx/              Cấu hình Nginx tách ba cổng
+├── compose.yaml               MongoDB cho môi trường phát triển
+└── compose.production.yaml    Production cục bộ: Nginx, 4 API, 3 worker, Mongo, Redis
+```
+
+## 12. Cài Đặt và Chạy
+
+**Yêu cầu:** Node.js 24 trở lên và Docker Desktop đang chạy (cho MongoDB và Redis).
+
+### Môi trường phát triển
+
+```bash
+git clone https://github.com/tungduongNT332/Fantastic_Cafe.git
+cd Fantastic_Cafe
+
+npm ci
+npm run db:up                  # MongoDB replica set
+docker run -d --name maycafe-redis -p 6379:6379 redis:7-alpine
+npm run db:wait                # chờ MongoDB sẵn sàng
+npm run build:contracts        # build schema dùng chung
+npm run db:migrate             # tạo chỉ mục
+npm run seed                   # nạp dữ liệu demo
+npm run dev                    # API + worker + web
+```
+
+Web chạy tại `http://localhost:5173`, API tại `http://localhost:4000`.
+
+<Alert type="warning">
+Lệnh `npm run seed` thay thế dữ liệu trong cơ sở dữ liệu. Chỉ chạy trên cơ sở dữ liệu có thể xóa và chỉ chạy ở lần khởi tạo đầu tiên.
+</Alert>
+
+### Production cục bộ bằng Docker
+
+Tạo file `.env` ở thư mục gốc với hai khóa `JWT_ACCESS_SECRET` và `JWT_REFRESH_SECRET` **khác nhau**, mỗi khóa tối thiểu 32 ký tự (mẫu tham khảo trong `.env.example`), sau đó:
+
+```bash
+docker compose -f compose.production.yaml up -d --build
+```
+
+| Container | Số lượng | Vai trò |
+|---|---|---|
+| `mongo` | 1 | MongoDB 7 replica set |
+| `redis` | 1 | Redis 7 (AOF) |
+| `migrate` | 1 (chạy một lần) | Áp migration trước khi API và worker khởi động |
+| `server-guest-a`, `server-guest-b` | 2 | API cho khách |
+| `server-internal-a`, `server-internal-b` | 2 | API cho nhân viên và quản trị |
+| `worker-scheduler`, `worker-realtime`, `worker-report` | 3 | Tác vụ theo lịch và outbox, phát realtime, tạo báo cáo |
+| `web` | 1 | Nginx phục vụ giao diện và tách ba cổng |
+
+Ba cổng truy cập: khách `http://localhost:8080`, nhân viên `http://localhost:8081`, quản trị `http://localhost:8082`.
+
+### Bật AI Barista
+
+Đặt `AI_MODE=live`, `AI_MODEL` (mã mô hình, bắt buộc khai báo tường minh) và `AI_API_KEY`; `AI_BASE_URL` là địa chỉ gốc, không kèm `/chat/completions`. Khóa API chỉ tồn tại ở backend. Mặc định `AI_MODE=fallback`, tức hệ thống không gọi dịch vụ AI bên ngoài.
+
+### Các lệnh thường dùng
+
+| Lệnh | Mô tả |
+|---|---|
+| `npm run dev` | Chạy API, worker và web ở chế độ phát triển |
+| `npm run build` | Build contracts, server và client |
+| `npm run typecheck` | Kiểm tra kiểu TypeScript toàn bộ |
+| `npm run lint` | ESLint và kiểm tra ranh giới giữa các tầng |
+| `npm test` | Unit test, integration test và test giao diện |
+| `npm run test:e2e` | Playwright, cần bản production đang chạy |
+| `npm run db:migrate` | Áp migration và chỉ mục |
+
+## 13. Kiểm Thử và Hạn Chế
+
+### Chiến lược kiểm thử
+
+| Lớp | Công cụ | Phạm vi |
+|---|---|---|
+| Unit test server (20 file) | Vitest | Định giá, chữ ký QR, phân quyền theo bảng định tuyến, tìm kiếm, AI, phát hiện bất thường |
+| Integration test server (17 file) | Vitest, Supertest, MongoMemoryReplSet | Luồng thật qua API trên MongoDB có transaction: đặt đơn, thu tiền, kho, voucher, đặt bàn, ca làm... |
+| Test giao diện (39 file) | Vitest, Testing Library | Các trang khách, nhân viên, quản trị |
+| Kiểm tra tĩnh | TypeScript, ESLint, `check-boundaries` | Kiểu dữ liệu, quy tắc mã nguồn, ranh giới giữa các tầng |
+| Trình duyệt | Playwright | Kiểm tra giao diện đáp ứng trên bản production |
+| Tải | k6 | Thực đơn, luồng khách, realtime, QR |
+
+### Hạn chế đã biết
+
+- **Chưa tích hợp thanh toán trực tuyến:** hệ thống chỉ ghi nhận khoản thu tại quầy; việc hoàn tiền thực tế do nhân viên thực hiện.
+- **QR cố định không chứng minh khách đang ngồi tại quán:** nếu nghi ngờ mã bị chụp lại, quản trị viên cấp lại khóa; nhân viên cần đóng phiên khi khách rời bàn.
+- **AI Barista phụ thuộc dịch vụ mô hình ngôn ngữ bên ngoài** khi bật chế độ live; chưa đánh giá chất lượng và chi phí ở quy mô lớn. Phát hiện bất thường dựa trên luật và thống kê, không phải học máy.
+- **Thành viên không xác minh số điện thoại bằng SMS**, do đó không có chức năng tự khôi phục mật khẩu.
+- **Kho:** chưa quản lý lô và hạn dùng, chưa tự quy đổi đơn vị; đơn chờ thanh toán không tự hết hạn giữ kho, nhân viên cần hủy để giải phóng.
+- **Đặt bàn:** chưa hỗ trợ đổi bàn hoặc đổi giờ, chưa ghép bàn, chưa thu cọc hay phí no-show.
+- **Ca làm:** không tính lương và không xác minh vị trí khi chấm công.
+- **Chưa triển khai lên đám mây:** mới chạy production cục bộ bằng Docker Compose, kết quả đo hiệu năng trên Docker Desktop không phải cam kết năng lực khi triển khai thực tế.
+- **Dữ liệu demo chỉ là dữ liệu thử nghiệm:** các chỉ số như tỉ lệ hủy không đại diện cho một quán thật; việc kiểm thử trên nhiều điện thoại thật còn hạn chế.
+
+## 14. Kết Luận
+
+Fantastic Cafe là một hệ thống web đầy đủ vòng đời vận hành của một quán cà phê, từ lúc khách quét mã QR đến khi chốt ca thu ngân và đối soát doanh thu. Điểm trọng tâm của dự án nằm ở phần kỹ thuật phía sau các chức năng: server là nguồn sự thật duy nhất cho giá và trạng thái, mọi thao tác ảnh hưởng đến tiền và kho đều chạy trong transaction có idempotency và khóa lạc quan, sự kiện thời gian thực không bị mất nhờ transactional outbox, và quyền truy cập được cô lập theo cả ba lớp: cổng, cụm API và vai trò.
+
+<Alert type="tip">
+Mã nguồn đầy đủ, tài liệu cấu hình và hướng dẫn chạy được đăng tải tại [GitHub — Fantastic_Cafe](https://github.com/tungduongNT332/Fantastic_Cafe).
+</Alert>
